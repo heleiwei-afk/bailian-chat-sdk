@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.env
+.env.local
+*.tsbuildinfo
+.turbo/
+delivery/bailian-chat-sdk.zip
+delivery/bailian-chat-sdk/
+.DS_Store

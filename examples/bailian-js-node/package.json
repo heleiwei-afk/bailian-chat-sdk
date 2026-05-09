@@ -1,0 +1,19 @@
+{
+  "name": "bailian-js-node-examples",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "app-chat": "tsx src/app-chat.ts",
+    "app-stream": "tsx src/app-stream.ts",
+    "chat": "tsx src/chat.ts",
+    "chat-stream": "tsx src/chat-stream.ts"
+  },
+  "dependencies": {
+    "@bailian/api": "workspace:*"
+  },
+  "devDependencies": {
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0"
+  }
+}

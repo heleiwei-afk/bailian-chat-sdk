@@ -1,0 +1,314 @@
+import type { AxiosInstance } from 'axios';
+import { Fetcher, type SSEEvent } from './fetcher';
+import { APIError, BailianError } from './error';
+import {
+  DASHSCOPE_BASE_URL,
+  NATIVE_API_PREFIX,
+  COMPATIBLE_API_PREFIX,
+  POLL_INTERVAL,
+  MAX_POLL_RETRIES,
+} from './constant';
+import { USER_AGENT, CUSTOM_HEADER_USER_AGENT } from './version';
+import { isBrowser, buildUserAgentInfo, sleep } from './utils';
+
+/**
+ * 客户端配置选项
+ */
+export interface ClientOptions {
+  /** DashScope API Key */
+  token: string | (() => Promise<string> | string);
+  /** 基础 URL，默认 https://dashscope.aliyuncs.com */
+  baseURL?: string;
+  /** 自定义 axios 实例 */
+  axiosInstance?: AxiosInstance;
+  /** 是否开启 debug 日志 */
+  debug?: boolean;
+  /** 自定义请求头 */
+  headers?: Record<string, string>;
+  /** 是否允许在浏览器中使用 API Key（默认 false） */
+  allowApiKeyInBrowser?: boolean;
+  /** 全局 API 错误回调 */
+  onApiError?: (error: APIError) => void;
+  /** Token 刷新回调 */
+  onRefreshToken?: () => Promise<string> | string;
+}
+
+/**
+ * 单次请求选项
+ */
+export interface RequestOptions {
+  debug?: boolean;
+  headers?: Record<string, string>;
+  signal?: AbortSignal;
+  timeout?: number;
+}
+
+/**
+ * APIClient 基类
+ * 提供原生 API 和 OpenAI 兼容 API 的双路径请求能力
+ */
+export class APIClient {
+  readonly baseURL: string;
+  readonly debug: boolean;
+  readonly allowApiKeyInBrowser: boolean;
+  readonly onApiError?: (error: APIError) => void;
+  readonly onRefreshToken?: () => Promise<string> | string;
+
+  private tokenValue: string | (() => Promise<string> | string);
+  private customHeaders: Record<string, string>;
+  private fetcher: Fetcher;
+
+  constructor(options: ClientOptions) {
+    this.tokenValue = options.token;
+    this.baseURL = options.baseURL || DASHSCOPE_BASE_URL;
+    this.debug = options.debug || false;
+    this.allowApiKeyInBrowser = options.allowApiKeyInBrowser || false;
+    this.customHeaders = options.headers || {};
+    this.onApiError = options.onApiError;
+    this.onRefreshToken = options.onRefreshToken;
+    this.fetcher = new Fetcher(options.axiosInstance as AxiosInstance | undefined);
+
+    // 浏览器安全检查
+    if (isBrowser() && !this.allowApiKeyInBrowser) {
+      if (typeof this.tokenValue === 'string' && this.tokenValue.startsWith('sk-')) {
+        throw new BailianError(
+          'It looks like you are using an API Key in the browser. '
+          + 'This is not recommended as it exposes your key. '
+          + 'Set allowApiKeyInBrowser: true to override this check.',
+        );
+      }
+    }
+  }
+
+  /**
+   * 获取 token（支持动态刷新）
+   */
+  protected async getToken(): Promise<string> {
+    if (typeof this.tokenValue === 'function') {
+      return await this.tokenValue();
+    }
+    return this.tokenValue;
+  }
+
+  /**
+   * 构建请求头
+   */
+  protected async buildHeaders(
+    customHeaders?: Record<string, string>,
+  ): Promise<Record<string, string>> {
+    const token = await this.getToken();
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      ...this.customHeaders,
+      ...customHeaders,
+    };
+    headers['User-Agent'] = USER_AGENT;
+    headers[CUSTOM_HEADER_USER_AGENT] = JSON.stringify(buildUserAgentInfo());
+
+    return headers;
+  }
+
+    if (isStream) {
+      headers['X-DashScope-SSE'] = 'enable';
+    }
+
+    if (!isBrowser()) {
+      headers['User-Agent'] = USER_AGENT;
+    }
+    headers[CUSTOM_HEADER_USER_AGENT] = JSON.stringify(buildUserAgentInfo());
+
+    return headers;
+  }
+
+  // ------------------------------------------------------------------
+  // 原生 API 请求（/api/v1/...）
+  // ------------------------------------------------------------------
+
+  async nativePost<Rsp>(
+    apiUrl: string,
+    body: unknown,
+    isStream: false,
+    options?: RequestOptions,
+  ): Promise<Rsp>;
+  async nativePost(
+    apiUrl: string,
+    body: unknown,
+    isStream: true,
+    options?: RequestOptions,
+  ): Promise<AsyncGenerator<SSEEvent>>;
+  async nativePost<Rsp>(
+    apiUrl: string,
+    body: unknown,
+    isStream: boolean,
+    options?: RequestOptions,
+  ): Promise<Rsp | AsyncGenerator<SSEEvent>> {
+    const url = `${this.baseURL}${NATIVE_API_PREFIX}${apiUrl}`;
+    if (isStream) {
+      return this.requestStream(url, 'POST', body, options);
+    }
+    return this.requestJson<Rsp>(url, 'POST', body, options);
+  }
+
+  async nativeGet<Rsp>(
+    apiUrl: string,
+    options?: RequestOptions,
+  ): Promise<Rsp> {
+    const url = `${this.baseURL}${NATIVE_API_PREFIX}${apiUrl}`;
+    return this.requestJson<Rsp>(url, 'GET', undefined, options);
+  }
+
+  // ------------------------------------------------------------------
+  // OpenAI 兼容 API 请求（/compatible-mode/v1/...）
+  // ------------------------------------------------------------------
+
+  async compatiblePost<Rsp>(
+    apiUrl: string,
+    body: unknown,
+    isStream: false,
+    options?: RequestOptions,
+  ): Promise<Rsp>;
+  async compatiblePost(
+    apiUrl: string,
+    body: unknown,
+    isStream: true,
+    options?: RequestOptions,
+  ): Promise<AsyncGenerator<SSEEvent>>;
+  async compatiblePost<Rsp>(
+    apiUrl: string,
+    body: unknown,
+    isStream: boolean,
+    options?: RequestOptions,
+  ): Promise<Rsp | AsyncGenerator<SSEEvent>> {
+    const url = `${this.baseURL}${COMPATIBLE_API_PREFIX}${apiUrl}`;
+    if (isStream) {
+      return this.requestStream(url, 'POST', body, options);
+    }
+    return this.requestJson<Rsp>(url, 'POST', body, options);
+  }
+
+  async compatibleGet<Rsp>(
+    apiUrl: string,
+    options?: RequestOptions,
+  ): Promise<Rsp> {
+    const url = `${this.baseURL}${COMPATIBLE_API_PREFIX}${apiUrl}`;
+    return this.requestJson<Rsp>(url, 'GET', undefined, options);
+  }
+
+  async compatibleDelete<Rsp>(
+    apiUrl: string,
+    options?: RequestOptions,
+  ): Promise<Rsp> {
+    const url = `${this.baseURL}${COMPATIBLE_API_PREFIX}${apiUrl}`;
+    return this.requestJson<Rsp>(url, 'DELETE', undefined, options);
+  }
+
+  // ------------------------------------------------------------------
+  // 异步任务轮询（图像生成等）
+  // ------------------------------------------------------------------
+
+  async pollTask<Rsp>(
+    taskUrl: string,
+    isNative: boolean,
+    options?: {
+      interval?: number;
+      maxRetries?: number;
+      isComplete?: (result: Rsp) => boolean;
+    },
+  ): Promise<Rsp> {
+    const interval = options?.interval || POLL_INTERVAL;
+    const maxRetries = options?.maxRetries || MAX_POLL_RETRIES;
+
+    for (let i = 0; i < maxRetries; i++) {
+      await sleep(interval);
+      const result = isNative
+        ? await this.nativeGet<Rsp>(taskUrl)
+        : await this.compatibleGet<Rsp>(taskUrl);
+
+      if (options?.isComplete?.(result)) {
+        return result;
+      }
+    }
+    throw new BailianError(`Task polling timed out after ${maxRetries} retries`);
+  }
+
+  // ------------------------------------------------------------------
+  // 内部请求方法
+  // ------------------------------------------------------------------
+
+  private async requestJson<Rsp>(
+    url: string,
+    method: 'GET' | 'POST' | 'DELETE',
+    body?: unknown,
+    options?: RequestOptions,
+  ): Promise<Rsp> {
+    const headers = await this.buildHeaders(options?.headers);
+    try {
+      return await this.fetcher.fetch<Rsp>(url, {
+        method,
+        headers,
+        body,
+        signal: options?.signal,
+        timeout: options?.timeout,
+        debug: options?.debug ?? this.debug,
+      });
+    } catch (err) {
+      if (err instanceof APIError && err.status === 401 && this.onRefreshToken) {
+        try {
+          const newToken = await this.onRefreshToken();
+          this.tokenValue = newToken;
+          const newHeaders = await this.buildHeaders(options?.headers);
+          return await this.fetcher.fetch<Rsp>(url, {
+            method,
+            headers: newHeaders,
+            body,
+            signal: options?.signal,
+            timeout: options?.timeout,
+            debug: options?.debug ?? this.debug,
+          });
+        } catch (refreshErr) {
+          throw err;
+        }
+      }
+      throw err;
+    }
+  }
+
+  private async requestStream(
+    url: string,
+    method: string,
+    body: unknown,
+    options?: RequestOptions,
+  ): Promise<AsyncGenerator<SSEEvent>> {
+    const headers = await this.buildHeaders(options?.headers);
+    headers.Accept = 'text/event-stream';
+    headers['X-DashScope-SSE'] = 'enable';
+
+    try {
+      return await this.fetcher.fetchSSE(url, {
+        method,
+        headers,
+        body: body ? JSON.stringify(body) : undefined,
+        signal: options?.signal,
+      });
+    } catch (err: unknown) {
+      if (err instanceof APIError) {
+        this.onApiError?.(err);
+        throw err;
+      }
+      const apiErr = new APIError(undefined, undefined, String(err));
+      this.onApiError?.(apiErr);
+      throw apiErr;
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Debug 日志
+  // ------------------------------------------------------------------
+
+  public debugLog(forceDebug?: boolean, ...msgs: unknown[]): void {
+    if (forceDebug || this.debug) {
+      console.log('[BailianAPI]', ...msgs);
+    }
+  }
+}
